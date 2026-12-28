@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -10,10 +11,12 @@ import {
   Copy,
   Download,
   FileJson,
+  Info,
   Loader2,
   Pencil,
   Plus,
   Save,
+  ShieldAlert,
   Sparkles,
   Wand2,
 } from 'lucide-react';
@@ -32,20 +35,22 @@ const SECTION_LABELS: Record<string, string> = {
   task: 'Objective',
   context: 'Context & Inputs',
   instructions: 'Instructions',
-  format: 'Output Format',
+  format: 'Output Contract',
   constraints: 'Constraints & Guardrails',
   tone: 'Tone & Style',
-  examples: 'Few-Shot Examples',
+  examples: 'Isolated Few-Shot Examples',
 };
 
 const QUICK_REFINES = [
   'Add few-shot examples',
+  'Positive framing',
   'Output as strict JSON',
   'Make stricter with edge cases',
   'Shorten by 40%',
   'Add step-by-step reasoning',
-  'Use executive tone',
 ];
+
+type StudioTab = 'full' | 'split' | 'sections' | 'eval' | 'api';
 
 export function PromptStudio({
   session,
@@ -55,7 +60,7 @@ export function PromptStudio({
   onReset,
 }: PromptStudioProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [view, setView] = useState<'full' | 'split' | 'sections'>('full');
+  const [view, setView] = useState<StudioTab>('full');
   const [editing, setEditing] = useState(false);
   const [draftPrompt, setDraftPrompt] = useState(session.final_prompt || '');
   const [selectedVersion, setSelectedVersion] = useState<number>(session.version);
@@ -107,6 +112,8 @@ export function PromptStudio({
   };
 
   const quality = session.quality;
+  const lintFindings = session.lint_findings || [];
+  const cfg = session.model_config_hint;
   const sectionEntries = Object.entries(sections).filter(([, val]) => val?.trim());
 
   const gradeColor =
@@ -125,10 +132,11 @@ export function PromptStudio({
             <div className="mb-1 flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
                 <Sparkles className="h-3 w-3" />
-                Ready
+                {session.framework}
               </span>
               <span className="text-xs text-zinc-500">
-                {session.target_model} · <span className="uppercase">{session.style}</span>
+                {session.target_model}
+                {cfg ? ` · ~${cfg.estimated_tokens} tok` : ''}
               </span>
             </div>
             <h2 className="text-2xl font-semibold tracking-tight text-white">
@@ -136,7 +144,6 @@ export function PromptStudio({
             </h2>
           </div>
 
-          {/* Version Switcher */}
           {session.versions.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
               {session.versions.map((v) => {
@@ -165,15 +172,17 @@ export function PromptStudio({
           )}
         </div>
 
-        {/* Prompt Card */}
+        {/* Studio Tabs Card */}
         <div className="overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/75 shadow-2xl shadow-black/50 backdrop-blur">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-3.5 py-2.5">
-            <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
+            <div className="inline-flex flex-wrap rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-[11.5px]">
               {(
                 [
-                  ['full', 'Full Prompt'],
+                  ['full', 'Full'],
                   ['split', 'System / User'],
-                  ['sections', 'By Section'],
+                  ['sections', 'Sections'],
+                  ['eval', 'Eval & Rubric'],
+                  ['api', 'API & Schema'],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -213,7 +222,6 @@ export function PromptStudio({
                 type="button"
                 onClick={() => downloadFile(promptText, 'md', 'text/markdown;charset=utf-8')}
                 className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white"
-                title="Download Markdown"
               >
                 <Download className="h-3 w-3" />
                 .md
@@ -227,12 +235,14 @@ export function PromptStudio({
                       {
                         idea: session.idea,
                         target_model: session.target_model,
-                        style: session.style,
+                        framework: session.framework,
                         version: selectedVersion,
+                        model_config: cfg,
                         system_prompt: systemText,
                         user_template: userText,
                         final_prompt: promptText,
-                        sections,
+                        eval_cases: session.eval_cases,
+                        eval_rubric: session.eval_rubric,
                       },
                       null,
                       2,
@@ -242,7 +252,6 @@ export function PromptStudio({
                   )
                 }
                 className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-zinc-700 hover:text-white"
-                title="Export JSON"
               >
                 <FileJson className="h-3 w-3" />
                 .json
@@ -297,7 +306,7 @@ export function PromptStudio({
                 </div>
               </div>
             ) : view === 'full' ? (
-              <pre className="max-h-[29rem] overflow-auto whitespace-pre-wrap break-words rounded-xl border border-zinc-800/80 bg-zinc-950 p-4 text-[12.5px] leading-relaxed text-zinc-200">
+              <pre className="max-h-[28rem] overflow-auto whitespace-pre-wrap break-words rounded-xl border border-zinc-800/80 bg-zinc-950 p-4 text-[12.5px] leading-relaxed text-zinc-200">
                 {promptText}
               </pre>
             ) : view === 'split' ? (
@@ -339,7 +348,7 @@ export function PromptStudio({
                   </pre>
                 </div>
               </div>
-            ) : (
+            ) : view === 'sections' ? (
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {sectionEntries.map(([key, value]) => (
                   <div
@@ -354,6 +363,112 @@ export function PromptStudio({
                     </p>
                   </div>
                 ))}
+              </div>
+            ) : view === 'eval' ? (
+              <div className="space-y-4">
+                <div>
+                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                    Generated Test Cases (3)
+                  </h3>
+                  <div className="space-y-2">
+                    {session.eval_cases.map((tc) => (
+                      <div
+                        key={tc.id}
+                        className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3"
+                      >
+                        <span className="mb-1 inline-block rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
+                          {tc.kind}
+                        </span>
+                        <p className="text-xs text-zinc-200">
+                          <span className="font-medium text-zinc-400">Input: </span>
+                          {tc.sample_input}
+                        </p>
+                        <p className="mt-1 text-xs text-emerald-300/90">
+                          <span className="font-medium text-zinc-400">Expected: </span>
+                          {tc.expected_behavior}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                    Grading Rubric (LLM-as-a-Judge Ready)
+                  </h3>
+                  <div className="overflow-hidden rounded-xl border border-zinc-800">
+                    {session.eval_rubric.map((row, idx) => (
+                      <div
+                        key={row.criterion}
+                        className={`flex items-start justify-between gap-3 bg-zinc-950/70 px-3 py-2 text-xs ${
+                          idx > 0 ? 'border-t border-zinc-800/70' : ''
+                        }`}
+                      >
+                        <div>
+                          <p className="font-medium text-zinc-200">{row.criterion}</p>
+                          <p className="text-[11px] text-zinc-500">{row.pass_bar}</p>
+                        </div>
+                        <span className="shrink-0 rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10.5px] text-zinc-300">
+                          {row.weight}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {cfg && (
+                  <>
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                      {[
+                        ['Temperature', String(cfg.temperature)],
+                        ['Reasoning', cfg.reasoning_effort],
+                        ['Max Tokens', String(cfg.max_tokens_hint)],
+                        ['Est. Prompt', `~${cfg.estimated_tokens}`],
+                      ].map(([label, val]) => (
+                        <div
+                          key={label}
+                          className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-3"
+                        >
+                          <p className="text-[10px] uppercase tracking-wider text-zinc-500">
+                            {label}
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-white">
+                            {val}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <p className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-3.5 py-2.5 text-xs text-amber-200/90">
+                      {cfg.optimization_note}
+                    </p>
+
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                          Structured Output Schema ({cfg.model_family})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyText('schema', cfg.schema_stub)}
+                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-white"
+                        >
+                          {copiedKey === 'schema' ? (
+                            <Check className="h-3 w-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          {copiedKey === 'schema' ? 'Copied' : 'Copy Schema'}
+                        </button>
+                      </div>
+                      <pre className="max-h-64 overflow-auto rounded-xl border border-zinc-800 bg-zinc-950 p-3.5 text-[11.5px] leading-relaxed text-zinc-300">
+                        {cfg.schema_stub}
+                      </pre>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -387,7 +502,7 @@ export function PromptStudio({
               type="text"
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
-              placeholder="Or type a custom refinement (e.g., focus more on security edge cases)..."
+              placeholder="Or type a custom refinement (e.g., focus on SQL injection edge cases)..."
               className="flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60 focus:ring-2 focus:ring-amber-500/15"
             />
             <button
@@ -411,7 +526,7 @@ export function PromptStudio({
         </div>
       </div>
 
-      {/* Right: Prompt Strength Gauge + Checks + Transcript */}
+      {/* Right: Prompt Strength + Linter + Transcript */}
       <aside className="space-y-4">
         {quality && (
           <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/70 p-4 backdrop-blur">
@@ -434,20 +549,20 @@ export function PromptStudio({
               </span>
             </div>
 
-            <div className="mb-4 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div className="mb-3.5 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
               <div
                 className="h-full rounded-full bg-gradient-to-r from-amber-500 via-amber-400 to-emerald-400 transition-all duration-500"
                 style={{ width: `${quality.score}%` }}
               />
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               {quality.checks.map((check) => (
                 <div
                   key={check.id}
-                  className="rounded-xl border border-zinc-800/70 bg-zinc-950/60 px-3 py-2"
+                  className="rounded-lg border border-zinc-800/70 bg-zinc-950/60 px-2.5 py-1.5"
                 >
-                  <div className="flex items-center gap-2 text-xs font-medium">
+                  <div className="flex items-center gap-2 text-[11.5px] font-medium">
                     {check.passed ? (
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                     ) : (
@@ -458,7 +573,7 @@ export function PromptStudio({
                     </span>
                   </div>
                   {!check.passed && (
-                    <p className="mt-1 pl-5 text-[11px] text-zinc-500">{check.tip}</p>
+                    <p className="mt-0.5 pl-5 text-[10.5px] text-zinc-500">{check.tip}</p>
                   )}
                 </div>
               ))}
@@ -466,13 +581,67 @@ export function PromptStudio({
           </div>
         )}
 
+        {/* Static Prompt Linter Panel */}
+        <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/70 p-4 backdrop-blur">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Prompt Linter ({lintFindings.length})
+            </span>
+            {lintFindings.length > 0 && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => onRefine('auto-fix lint warnings')}
+                className="rounded-lg bg-amber-400/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300 transition hover:bg-amber-400/25 disabled:opacity-40"
+              >
+                Auto-Fix
+              </button>
+            )}
+          </div>
+          {lintFindings.length === 0 ? (
+            <p className="flex items-center gap-1.5 text-xs text-emerald-400">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Zero structural issues detected.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {lintFindings.map((f) => {
+                const Icon =
+                  f.severity === 'error'
+                    ? ShieldAlert
+                    : f.severity === 'warning'
+                      ? AlertTriangle
+                      : Info;
+                const color =
+                  f.severity === 'error'
+                    ? 'text-rose-400'
+                    : f.severity === 'warning'
+                      ? 'text-amber-400'
+                      : 'text-sky-400';
+                return (
+                  <div
+                    key={f.id}
+                    className="rounded-lg border border-zinc-800/80 bg-zinc-950/70 p-2.5 text-[11px]"
+                  >
+                    <div className="flex items-start gap-1.5 font-medium text-zinc-200">
+                      <Icon className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${color}`} />
+                      <span>{f.title}</span>
+                    </div>
+                    <p className="mt-1 pl-5 text-[10.5px] text-zinc-500">{f.fix}</p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60">
           <button
             type="button"
             onClick={() => setShowTranscript((prev) => !prev)}
             className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-medium text-zinc-300 hover:text-white"
           >
-            <span>Session Transcript ({session.history.length})</span>
+            <span>Transcript ({session.history.length})</span>
             {showTranscript ? (
               <ChevronUp className="h-4 w-4 text-zinc-500" />
             ) : (
@@ -480,7 +649,7 @@ export function PromptStudio({
             )}
           </button>
           {showTranscript && (
-            <div className="max-h-64 space-y-2 overflow-y-auto border-t border-zinc-800 p-3">
+            <div className="max-h-56 space-y-2 overflow-y-auto border-t border-zinc-800 p-3">
               {session.history.map((entry, idx) => (
                 <div
                   key={`${idx}-${entry.round}`}

@@ -135,7 +135,7 @@ export function IdeaComposer({
               </button>
             )}
           </div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
             {STYLE_PRESETS.map((preset) => {
               const active = style === preset.id;
               return (
@@ -143,20 +143,20 @@ export function IdeaComposer({
                   key={preset.id}
                   type="button"
                   onClick={() => setStyle(preset.id)}
-                  className={`rounded-xl border px-3 py-2 text-left transition ${
+                  className={`rounded-xl border px-2.5 py-2 text-left transition ${
                     active
                       ? 'border-amber-500/60 bg-amber-500/10 shadow-[inset_0_0_0_1px_rgba(245,158,11,0.18)]'
                       : 'border-zinc-800/90 bg-zinc-950/60 hover:border-zinc-700 hover:bg-zinc-900'
                   }`}
                 >
                   <span
-                    className={`block text-xs font-semibold ${
+                    className={`block text-[11.5px] font-semibold ${
                       active ? 'text-amber-300' : 'text-zinc-200'
                     }`}
                   >
                     {preset.label}
                   </span>
-                  <span className="block text-[10px] text-zinc-500">{preset.hint}</span>
+                  <span className="block truncate text-[10px] text-zinc-500">{preset.hint}</span>
                 </button>
               );
             })}
