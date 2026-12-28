@@ -1,4 +1,4 @@
-"""API and workflow tests for the PromptSmith backend."""
+"""API and workflow tests for the PromptSmith v2 backend."""
 
 from __future__ import annotations
 
@@ -28,99 +28,93 @@ def test_health_defaults_to_demo_mode(client: TestClient) -> None:
     data = resp.json()
     assert data["status"] == "ok"
     assert data["active_provider"] == "demo"
-    assert "demo" in data["available_providers"]
+    assert data["has_gemini_key"] is False
 
 
-def test_create_session_returns_questions_and_coverage(client: TestClient) -> None:
+def test_tailored_questions_and_tech_detection(client: TestClient) -> None:
     resp = client.post(
         "/api/sessions",
-        json={"idea": "Build a Python FastAPI service for tracking daily habits"},
+        json={
+            "idea": "Build a recipe app with Next.js and FastAPI for college students",
+            "style": "structured",
+        },
     )
     assert resp.status_code == 201
     data = resp.json()
-    assert data["status"] == "needs_info"
-    assert data["round"] == 1
+    assert data["coverage"]["context"] is True
+    assert "Next.js" in data["requirements"]["context"]
     assert data["coverage"]["goal"] is True
     assert len(data["questions"]) >= 1
-    assert data["final_prompt"] is None
+    assert data["questions"][0]["why"] != ""
+    assert "recipe app" in data["questions"][0]["question"].lower()
 
 
-def test_full_iterative_loop_completes_and_refines(client: TestClient) -> None:
+def test_full_loop_section_refinement_versions_and_edit(client: TestClient) -> None:
     start = client.post(
         "/api/sessions",
-        json={"idea": "Write a technical blog post introducing LangGraph workflows"},
+        json={
+            "idea": "Review my pull requests for security bugs",
+            "style": "cot",
+        },
     )
-    assert start.status_code == 201
     session = start.json()
     sid = session["session_id"]
 
-    # Iterate through Q&A rounds until the graph transitions to prompt generation.
     while session["status"] == "needs_info":
         answers = [
             {
                 "question_id": q["id"],
                 "question": q["question"],
-                "answer": q["options"][0] if q["options"] else "Clear and practical",
+                "answer": q["options"][0],
             }
             for q in session["questions"]
         ]
-        nxt = client.post(f"/api/sessions/{sid}/answer", json={"answers": answers})
-        assert nxt.status_code == 200
-        session = nxt.json()
+        session = client.post(f"/api/sessions/{sid}/answer", json={"answers": answers}).json()
 
     assert session["status"] == "complete"
-    assert session["final_prompt"] is not None
-    assert "# Role" in session["final_prompt"]
-    assert "# Goal" in session["final_prompt"]
-    assert session["version"] == 1
+    assert session["quality"]["score"] >= 70
+    assert len(session["versions"]) == 1
+    assert session["system_prompt"] != ""
+    assert session["user_template"] != ""
 
-    # Refine the generated prompt.
-    refined = client.post(
+    # Section-aware refinement: JSON + examples.
+    r1 = client.post(
         f"/api/sessions/{sid}/refine",
-        json={"instruction": "Add a checklist at the end for verifying accuracy"},
-    )
-    assert refined.status_code == 200
-    rdata = refined.json()
-    assert rdata["version"] == 2
-    assert "checklist" in rdata["final_prompt"].lower()
+        json={"instruction": "Output as strict JSON and add few-shot examples"},
+    ).json()
+    assert r1["version"] == 2
+    assert len(r1["versions"]) == 2
+    assert "json" in r1["final_prompt"].lower()
+    assert "# examples" in r1["final_prompt"].lower()
+    assert r1["quality"]["score"] >= session["quality"]["score"]
 
-    # Fetch persisted session.
-    fetched = client.get(f"/api/sessions/{sid}")
-    assert fetched.status_code == 200
-    assert fetched.json()["version"] == 2
+    # Manual edit saved as v3.
+    edited = client.put(
+        f"/api/sessions/{sid}/prompt",
+        json={"final_prompt": r1["final_prompt"] + "\n\n# Custom Note\nStay concise."},
+    ).json()
+    assert edited["version"] == 3
+    assert len(edited["versions"]) == 3
+
+    # Delete session.
+    deleted = client.delete(f"/api/sessions/{sid}")
+    assert deleted.status_code == 200
+    assert client.get(f"/api/sessions/{sid}").status_code == 404
 
 
-def test_generate_now_skips_remaining_questions(client: TestClient) -> None:
+def test_generate_now_and_validation(client: TestClient) -> None:
+    assert client.post("/api/sessions", json={"idea": "hi"}).status_code == 422
+
     start = client.post(
         "/api/sessions",
-        json={"idea": "Help me design a weekend study plan for system design"},
-    )
-    sid = start.json()["session_id"]
+        json={"idea": "Design a concise weekly status report template", "style": "concise"},
+    ).json()
+    sid = start["session_id"]
 
-    done = client.post(
-        f"/api/sessions/{sid}/answer",
-        json={"answers": [], "generate_now": True},
-    )
+    assert client.post(f"/api/sessions/{sid}/refine", json={"instruction": "Shorter"}).status_code == 409
+
+    done = client.post(f"/api/sessions/{sid}/answer", json={"answers": [], "generate_now": True})
     assert done.status_code == 200
     data = done.json()
     assert data["status"] == "complete"
-    assert data["final_prompt"] is not None
-
-
-def test_validation_and_not_found_errors(client: TestClient) -> None:
-    bad = client.post("/api/sessions", json={"idea": "hi"})
-    assert bad.status_code == 422
-
-    missing = client.get("/api/sessions/does-not-exist")
-    assert missing.status_code == 404
-
-    start = client.post(
-        "/api/sessions",
-        json={"idea": "Create a concise code review checklist"},
-    )
-    sid = start.json()["session_id"]
-    early_refine = client.post(
-        f"/api/sessions/{sid}/refine",
-        json={"instruction": "Make it shorter"},
-    )
-    assert early_refine.status_code == 409
+    assert data["quality"]["grade"] in {"A+", "A", "B", "C", "D"}

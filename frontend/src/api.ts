@@ -1,6 +1,8 @@
 import type {
   AnswerItem,
+  ConfigureProviderPayload,
   HealthResponse,
+  PromptStyle,
   ProviderChoice,
   SessionResponse,
   SessionSummary,
@@ -30,6 +32,15 @@ export function fetchHealth(): Promise<HealthResponse> {
   return request<HealthResponse>('/api/health');
 }
 
+export function updateProviderConfig(
+  payload: ConfigureProviderPayload,
+): Promise<HealthResponse> {
+  return request<HealthResponse>('/api/config', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function fetchSessions(): Promise<SessionSummary[]> {
   return request<SessionSummary[]>('/api/sessions');
 }
@@ -38,10 +49,17 @@ export function fetchSession(sessionId: string): Promise<SessionResponse> {
   return request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`);
 }
 
+export function deleteSession(sessionId: string): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  });
+}
+
 export function createSession(payload: {
   idea: string;
   target_model: string;
   provider: ProviderChoice;
+  style: PromptStyle;
 }): Promise<SessionResponse> {
   return request<SessionResponse>('/api/sessions', {
     method: 'POST',
@@ -63,5 +81,15 @@ export function refinePrompt(sessionId: string, instruction: string): Promise<Se
   return request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/refine`, {
     method: 'POST',
     body: JSON.stringify({ instruction }),
+  });
+}
+
+export function savePromptEdit(
+  sessionId: string,
+  finalPrompt: string,
+): Promise<SessionResponse> {
+  return request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+    method: 'PUT',
+    body: JSON.stringify({ final_prompt: finalPrompt }),
   });
 }
