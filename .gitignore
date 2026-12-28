@@ -6,4 +6,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 frontend/node_modules/
+frontend/.next/
+frontend/out/
 frontend/dist/

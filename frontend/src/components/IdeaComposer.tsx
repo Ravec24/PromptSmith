@@ -1,3 +1,5 @@
+'use client';
+
 import { useState } from 'react';
 import { ArrowRight, Sparkles, Loader2 } from 'lucide-react';
 import type { HealthResponse, ProviderChoice } from '../types';

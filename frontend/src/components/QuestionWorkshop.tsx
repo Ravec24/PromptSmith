@@ -1,3 +1,5 @@
+'use client';
+
 import { useEffect, useState } from 'react';
 import { ArrowRight, Loader2, Zap } from 'lucide-react';
 import type { AnswerItem, SessionResponse } from '../types';
