@@ -1,3 +1,5 @@
+'use client';
+
 import { Clock, X } from 'lucide-react';
 import type { SessionSummary } from '../types';
 

@@ -110,18 +110,20 @@ async def refine_session(session_id: str, payload: RefineSessionRequest) -> Sess
     return updated
 
 
-_FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
-if _FRONTEND_DIST.is_dir():
-    _dist_resolved = _FRONTEND_DIST.resolve()
-    _assets_dir = _FRONTEND_DIST / "assets"
-    if _assets_dir.is_dir():
-        app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="assets")
+_FRONTEND_OUT = Path(__file__).resolve().parent.parent / "frontend" / "out"
+if _FRONTEND_OUT.is_dir():
+    _out_resolved = _FRONTEND_OUT.resolve()
+    _next_dir = _FRONTEND_OUT / "_next"
+    if _next_dir.is_dir():
+        app.mount("/_next", StaticFiles(directory=str(_next_dir)), name="next_assets")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def serve_spa(full_path: str) -> FileResponse:
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not found")
-        candidate = (_FRONTEND_DIST / full_path).resolve()
-        if full_path and candidate.is_file() and candidate.is_relative_to(_dist_resolved):
+        candidate = (_FRONTEND_OUT / full_path).resolve()
+        if full_path and candidate.is_file() and candidate.is_relative_to(_out_resolved):
             return FileResponse(candidate)
-        return FileResponse(_FRONTEND_DIST / "index.html")
+        if full_path and (candidate / "index.html").is_file() and candidate.is_relative_to(_out_resolved):
+            return FileResponse(candidate / "index.html")
+        return FileResponse(_FRONTEND_OUT / "index.html")

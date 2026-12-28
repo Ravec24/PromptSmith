@@ -1,3 +1,5 @@
+'use client';
+
 import { CheckCircle2, Circle } from 'lucide-react';
 import { DIMENSION_META } from '../types';
 

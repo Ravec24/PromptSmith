@@ -50,11 +50,12 @@ backend/.venv/bin/pytest -v backend/tests
 backend/.venv/bin/uvicorn main:app --app-dir backend --reload
 ```
 
-### Frontend (React + Vite + Tailwind)
+### Frontend (Next.js App Router + Tailwind)
 ```bash
 npm --prefix frontend install
 npm --prefix frontend run dev
 ```
+*(In dev mode, Next.js runs on `http://localhost:3000` and proxies `/api/*` to FastAPI on `http://127.0.0.1:8000`. Running `./start.sh` builds a static export to `frontend/out` and serves everything from a single service on `http://127.0.0.1:8000`.)*
 
 ### API Endpoints
 | Method | Endpoint | Purpose |

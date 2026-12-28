@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
-DIST_DIR="$FRONTEND_DIR/dist"
+DIST_DIR="$FRONTEND_DIR/out"
 PORT="${PORT:-8000}"
 HOST="${HOST:-127.0.0.1}"
 FORCE_BUILD=0

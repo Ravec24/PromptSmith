@@ -1,3 +1,5 @@
+'use client';
+
 import { useEffect, useState } from 'react';
 import { AlertCircle, Hammer, History, Plus } from 'lucide-react';
 import {
@@ -7,20 +9,20 @@ import {
   fetchSessions,
   refinePrompt,
   submitAnswers,
-} from './api';
-import { HistoryDrawer } from './components/HistoryDrawer';
-import { IdeaComposer } from './components/IdeaComposer';
-import { PromptStudio } from './components/PromptStudio';
-import { QuestionWorkshop } from './components/QuestionWorkshop';
+} from '@/api';
+import { HistoryDrawer } from '@/components/HistoryDrawer';
+import { IdeaComposer } from '@/components/IdeaComposer';
+import { PromptStudio } from '@/components/PromptStudio';
+import { QuestionWorkshop } from '@/components/QuestionWorkshop';
 import type {
   AnswerItem,
   HealthResponse,
   ProviderChoice,
   SessionResponse,
   SessionSummary,
-} from './types';
+} from '@/types';
 
-export default function App() {
+export default function HomePage() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [session, setSession] = useState<SessionResponse | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -134,7 +136,7 @@ export default function App() {
                 PromptSmith
               </span>
               <span className="hidden text-[11px] text-slate-400 sm:block">
-                Local Prompt Studio
+                Local Prompt Studio · Next.js
               </span>
             </div>
           </button>
@@ -212,8 +214,10 @@ export default function App() {
       </main>
 
       <footer className="border-t border-slate-900 py-4 text-center text-xs text-slate-500">
-        PromptSmith runs locally · Configure <code className="text-slate-400">GOOGLE_API_KEY</code> or{' '}
-        <code className="text-slate-400">OLLAMA_MODEL</code> in <code className="text-slate-400">.env</code> for live LLM generation
+        PromptSmith runs locally · Configure{' '}
+        <code className="text-slate-400">GOOGLE_API_KEY</code> or{' '}
+        <code className="text-slate-400">OLLAMA_MODEL</code> in{' '}
+        <code className="text-slate-400">.env</code> for live LLM generation
       </footer>
 
       <HistoryDrawer
