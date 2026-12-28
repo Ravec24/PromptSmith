@@ -1,5 +1,5 @@
 export type ProviderChoice = 'auto' | 'gemini' | 'ollama' | 'demo';
-export type PromptStyle = 'structured' | 'concise' | 'cot' | 'json';
+export type PromptStyle = 'structured' | 'co_star' | 'risen' | 'concise' | 'cot' | 'json';
 export type SessionStatus = 'needs_info' | 'complete';
 
 export interface QuestionItem {
@@ -30,6 +30,39 @@ export interface QualityBreakdown {
   checks: QualityCheck[];
 }
 
+export interface LintFinding {
+  id: string;
+  severity: 'error' | 'warning' | 'info';
+  title: string;
+  detail: string;
+  fix: string;
+}
+
+export interface ModelConfigHint {
+  model_family: string;
+  framework: string;
+  temperature: number;
+  reasoning_effort: string;
+  response_format: string;
+  max_tokens_hint: number;
+  estimated_tokens: number;
+  optimization_note: string;
+  schema_stub: string;
+}
+
+export interface EvalTestCase {
+  id: string;
+  kind: string;
+  sample_input: string;
+  expected_behavior: string;
+}
+
+export interface RubricCriterion {
+  criterion: string;
+  pass_bar: string;
+  weight: string;
+}
+
 export interface PromptVersion {
   version: number;
   final_prompt: string;
@@ -54,6 +87,7 @@ export interface SessionResponse {
   idea: string;
   target_model: string;
   style: PromptStyle;
+  framework: string;
   round: number;
   max_rounds: number;
   provider: string;
@@ -68,6 +102,10 @@ export interface SessionResponse {
   sections: Record<string, string>;
   rationale: string | null;
   quality: QualityBreakdown | null;
+  lint_findings: LintFinding[];
+  model_config_hint: ModelConfigHint | null;
+  eval_cases: EvalTestCase[];
+  eval_rubric: RubricCriterion[];
   version: number;
   versions: PromptVersion[];
   history: HistoryEntry[];
@@ -122,8 +160,10 @@ export const STYLE_PRESETS: {
   label: string;
   hint: string;
 }[] = [
-  { id: 'structured', label: 'Structured', hint: 'Full sections + guardrails' },
-  { id: 'concise', label: 'Concise', hint: 'Tight, high-signal format' },
-  { id: 'cot', label: 'Step-by-Step', hint: 'Guided reasoning flow' },
-  { id: 'json', label: 'JSON Schema', hint: 'Strict machine-readable' },
+  { id: 'structured', label: 'Auto Native', hint: 'Model-optimal format' },
+  { id: 'co_star', label: 'CO-STAR', hint: 'Writing & strategy' },
+  { id: 'risen', label: 'RISEN', hint: 'Complex / technical' },
+  { id: 'cot', label: 'Reasoning', hint: 'Thinking protocol' },
+  { id: 'concise', label: 'Concise', hint: 'Low-verbosity output' },
+  { id: 'json', label: 'JSON Schema', hint: 'API / structured data' },
 ];

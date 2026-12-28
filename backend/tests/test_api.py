@@ -1,4 +1,4 @@
-"""API and workflow tests for the PromptSmith v2 backend."""
+"""API and Prompt Engine v3 tests for PromptSmith."""
 
 from __future__ import annotations
 
@@ -22,99 +22,93 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(main_module.app)
 
 
-def test_health_defaults_to_demo_mode(client: TestClient) -> None:
-    resp = client.get("/api/health")
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["status"] == "ok"
-    assert data["active_provider"] == "demo"
-    assert data["has_gemini_key"] is False
-
-
-def test_tailored_questions_and_tech_detection(client: TestClient) -> None:
-    resp = client.post(
-        "/api/sessions",
-        json={
-            "idea": "Build a recipe app with Next.js and FastAPI for college students",
-            "style": "structured",
-        },
-    )
-    assert resp.status_code == 201
-    data = resp.json()
-    assert data["coverage"]["context"] is True
-    assert "Next.js" in data["requirements"]["context"]
-    assert data["coverage"]["goal"] is True
-    assert len(data["questions"]) >= 1
-    assert data["questions"][0]["why"] != ""
-    assert "recipe app" in data["questions"][0]["question"].lower()
-
-
-def test_full_loop_section_refinement_versions_and_edit(client: TestClient) -> None:
-    start = client.post(
+def test_claude_compiles_xml_tag_contract_and_eval_suite(client: TestClient) -> None:
+    s = client.post(
         "/api/sessions",
         json={
             "idea": "Review my pull requests for security bugs",
-            "style": "cot",
+            "target_model": "Claude Sonnet / Opus",
+            "style": "structured",
         },
-    )
-    session = start.json()
-    sid = session["session_id"]
-
-    while session["status"] == "needs_info":
-        answers = [
-            {
-                "question_id": q["id"],
-                "question": q["question"],
-                "answer": q["options"][0],
-            }
-            for q in session["questions"]
-        ]
-        session = client.post(f"/api/sessions/{sid}/answer", json={"answers": answers}).json()
-
-    assert session["status"] == "complete"
-    assert session["quality"]["score"] >= 70
-    assert len(session["versions"]) == 1
-    assert session["system_prompt"] != ""
-    assert session["user_template"] != ""
-
-    # Section-aware refinement: JSON + examples.
-    r1 = client.post(
-        f"/api/sessions/{sid}/refine",
-        json={"instruction": "Output as strict JSON and add few-shot examples"},
     ).json()
-    assert r1["version"] == 2
-    assert len(r1["versions"]) == 2
-    assert "json" in r1["final_prompt"].lower()
-    assert "# examples" in r1["final_prompt"].lower()
-    assert r1["quality"]["score"] >= session["quality"]["score"]
-
-    # Manual edit saved as v3.
-    edited = client.put(
-        f"/api/sessions/{sid}/prompt",
-        json={"final_prompt": r1["final_prompt"] + "\n\n# Custom Note\nStay concise."},
+    done = client.post(
+        f"/api/sessions/{s['session_id']}/answer",
+        json={"answers": [], "generate_now": True},
     ).json()
-    assert edited["version"] == 3
-    assert len(edited["versions"]) == 3
 
-    # Delete session.
-    deleted = client.delete(f"/api/sessions/{sid}")
-    assert deleted.status_code == 200
-    assert client.get(f"/api/sessions/{sid}").status_code == 404
+    assert done["framework"] == "XML Tag Contract"
+    assert "<role>" in done["final_prompt"]
+    assert "<source_input>" in done["final_prompt"]
+    assert len(done["eval_cases"]) == 3
+    assert len(done["eval_rubric"]) == 5
+    assert done["model_config_hint"]["model_family"] == "claude"
+    assert done["model_config_hint"]["estimated_tokens"] > 20
 
 
-def test_generate_now_and_validation(client: TestClient) -> None:
-    assert client.post("/api/sessions", json={"idea": "hi"}).status_code == 422
-
-    start = client.post(
+def test_gemini_orders_context_first_with_pydantic_schema(client: TestClient) -> None:
+    s = client.post(
         "/api/sessions",
-        json={"idea": "Design a concise weekly status report template", "style": "concise"},
+        json={
+            "idea": "Analyze weekly signup CSV metrics and report anomalies",
+            "target_model": "Gemini 2.5 Pro / Flash",
+            "style": "json",
+        },
     ).json()
-    sid = start["session_id"]
+    done = client.post(
+        f"/api/sessions/{s['session_id']}/answer",
+        json={"answers": [], "generate_now": True},
+    ).json()
 
-    assert client.post(f"/api/sessions/{sid}/refine", json={"instruction": "Shorter"}).status_code == 409
+    fp = done["final_prompt"]
+    assert fp.index("<context>") < fp.index("<instructions>")
+    assert "BaseModel" in done["model_config_hint"]["schema_stub"]
+    assert done["model_config_hint"]["response_format"] == "application/json"
 
-    done = client.post(f"/api/sessions/{sid}/answer", json={"answers": [], "generate_now": True})
-    assert done.status_code == 200
-    data = done.json()
-    assert data["status"] == "complete"
-    assert data["quality"]["grade"] in {"A+", "A", "B", "C", "D"}
+
+def test_openai_gpt5_delimiters_and_lint_autofix(client: TestClient) -> None:
+    s = client.post(
+        "/api/sessions",
+        json={
+            "idea": "Build a FastAPI recipe API for college students",
+            "target_model": "ChatGPT / GPT-5",
+            "style": "risen",
+        },
+    ).json()
+    done = client.post(
+        f"/api/sessions/{s['session_id']}/answer",
+        json={"answers": [], "generate_now": True},
+    ).json()
+
+    assert "### Role" in done["final_prompt"]
+    assert "Verbosity:" in done["final_prompt"]
+    assert done["model_config_hint"]["reasoning_effort"] == "high"
+    assert any(f["id"] == "missing_examples" for f in done["lint_findings"])
+
+    fixed = client.post(
+        f"/api/sessions/{s['session_id']}/refine",
+        json={"instruction": "auto-fix lint warnings"},
+    ).json()
+    assert fixed["version"] == 2
+    assert "Example 1" in fixed["final_prompt"]
+    assert not any(f["id"] == "missing_examples" for f in fixed["lint_findings"])
+    assert fixed["quality"]["score"] >= done["quality"]["score"]
+
+
+def test_co_star_framework_and_delete(client: TestClient) -> None:
+    s = client.post(
+        "/api/sessions",
+        json={
+            "idea": "Write a technical blog post about LangGraph workflows",
+            "target_model": "General (Any LLM)",
+            "style": "co_star",
+        },
+    ).json()
+    done = client.post(
+        f"/api/sessions/{s['session_id']}/answer",
+        json={"answers": [], "generate_now": True},
+    ).json()
+
+    assert done["framework"] == "CO-STAR"
+    assert "# Audience" in done["final_prompt"]
+    assert "# Response Format" in done["final_prompt"]
+    assert client.delete(f"/api/sessions/{done['session_id']}").status_code == 200

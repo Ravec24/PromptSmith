@@ -25,7 +25,7 @@ DIMENSION_LABELS: dict[str, str] = {
 }
 
 ProviderChoice = Literal["auto", "gemini", "ollama", "demo"]
-PromptStyle = Literal["structured", "concise", "cot", "json"]
+PromptStyle = Literal["structured", "co_star", "risen", "concise", "cot", "json"]
 SessionStatus = Literal["needs_info", "complete"]
 
 
@@ -104,6 +104,47 @@ class QualityBreakdown(BaseModel):
     checks: list[QualityCheck] = Field(default_factory=list)
 
 
+class LintFinding(BaseModel):
+    """Static prompt-engineering anti-pattern or improvement finding."""
+
+    id: str
+    severity: Literal["error", "warning", "info"]
+    title: str
+    detail: str
+    fix: str
+
+
+class ModelConfigHint(BaseModel):
+    """Recommended API configuration compiled for the target model family."""
+
+    model_family: str
+    framework: str
+    temperature: float
+    reasoning_effort: str
+    response_format: str
+    max_tokens_hint: int
+    estimated_tokens: int
+    optimization_note: str
+    schema_stub: str = ""
+
+
+class EvalTestCase(BaseModel):
+    """Tailored test scenario for validating the engineered prompt."""
+
+    id: str
+    kind: str
+    sample_input: str
+    expected_behavior: str
+
+
+class RubricCriterion(BaseModel):
+    """Evaluation rubric row for scoring prompt outputs."""
+
+    criterion: str
+    pass_bar: str
+    weight: str
+
+
 class PromptVersion(BaseModel):
     """Saved snapshot of a generated or edited prompt version."""
 
@@ -134,6 +175,7 @@ class SessionResponse(BaseModel):
     idea: str
     target_model: str
     style: PromptStyle = "structured"
+    framework: str = "Structured Contract"
     round: int
     max_rounds: int
     provider: str
@@ -148,6 +190,10 @@ class SessionResponse(BaseModel):
     sections: dict[str, str] = Field(default_factory=dict)
     rationale: str | None = None
     quality: QualityBreakdown | None = None
+    lint_findings: list[LintFinding] = Field(default_factory=list)
+    model_config_hint: ModelConfigHint | None = None
+    eval_cases: list[EvalTestCase] = Field(default_factory=list)
+    eval_rubric: list[RubricCriterion] = Field(default_factory=list)
     version: int = 0
     versions: list[PromptVersion] = Field(default_factory=list)
     history: list[HistoryEntry] = Field(default_factory=list)
