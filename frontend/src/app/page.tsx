@@ -1,22 +1,28 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { AlertCircle, Hammer, History, Plus } from 'lucide-react';
+import { AlertCircle, Hammer, History, Plus, SlidersHorizontal } from 'lucide-react';
 import {
   createSession,
+  deleteSession,
   fetchHealth,
   fetchSession,
   fetchSessions,
   refinePrompt,
+  savePromptEdit,
   submitAnswers,
+  updateProviderConfig,
 } from '@/api';
 import { HistoryDrawer } from '@/components/HistoryDrawer';
 import { IdeaComposer } from '@/components/IdeaComposer';
 import { PromptStudio } from '@/components/PromptStudio';
 import { QuestionWorkshop } from '@/components/QuestionWorkshop';
+import { SettingsModal } from '@/components/SettingsModal';
 import type {
   AnswerItem,
+  ConfigureProviderPayload,
   HealthResponse,
+  PromptStyle,
   ProviderChoice,
   SessionResponse,
   SessionSummary,
@@ -27,6 +33,7 @@ export default function HomePage() {
   const [session, setSession] = useState<SessionResponse | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -50,6 +57,7 @@ export default function HomePage() {
     idea: string;
     target_model: string;
     provider: ProviderChoice;
+    style: PromptStyle;
   }) => {
     setError(null);
     setLoading(true);
@@ -97,6 +105,21 @@ export default function HomePage() {
     }
   };
 
+  const handleSaveEdit = async (text: string) => {
+    if (!session) return;
+    setError(null);
+    setLoading(true);
+    try {
+      const updated = await savePromptEdit(session.session_id, text);
+      setSession(updated);
+      refreshSessions();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save edit.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSelectSession = async (sessionId: string) => {
     setError(null);
     setLoading(true);
@@ -110,16 +133,32 @@ export default function HomePage() {
     }
   };
 
-  const activeProviderLabel = session
+  const handleDeleteSession = async (sessionId: string) => {
+    try {
+      await deleteSession(sessionId);
+      if (session?.session_id === sessionId) setSession(null);
+      refreshSessions();
+    } catch {
+      setError('Could not delete session.');
+    }
+  };
+
+  const handleSaveSettings = async (payload: ConfigureProviderPayload) => {
+    const updated = await updateProviderConfig(payload);
+    setHealth(updated);
+  };
+
+  const currentStep = !session ? 1 : session.status === 'needs_info' ? 2 : 3;
+  const activeEngine = session
     ? `${session.provider} · ${session.model}`
     : health
       ? `${health.active_provider} · ${health.model}`
-      : 'connecting...';
+      : 'connecting';
 
   return (
     <div className="flex min-h-screen flex-col">
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/75 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <header className="sticky top-0 z-30 border-b border-zinc-900 bg-zinc-950/80 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           <button
             type="button"
             onClick={() => {
@@ -128,28 +167,57 @@ export default function HomePage() {
             }}
             className="flex items-center gap-2.5 text-left"
           >
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-amber-400 to-orange-500 text-slate-950 shadow-md shadow-amber-500/20">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-amber-300 to-orange-500 text-zinc-950 shadow-[0_0_20px_-4px_rgba(245,158,11,0.6)]">
               <Hammer className="h-4 w-4" />
             </div>
-            <div>
-              <span className="block text-sm font-semibold tracking-tight text-white">
-                PromptSmith
-              </span>
-              <span className="hidden text-[11px] text-slate-400 sm:block">
-                Local Prompt Studio · Next.js
-              </span>
-            </div>
+            <span className="text-sm font-semibold tracking-tight text-white">
+              PromptSmith
+            </span>
           </button>
 
-          <div className="flex items-center gap-2">
-            <span className="hidden items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900/80 px-3 py-1 font-mono text-[11px] text-slate-300 md:inline-flex">
+          {/* Pipeline Step Indicator */}
+          <nav className="hidden items-center gap-1 rounded-full border border-zinc-800/80 bg-zinc-900/70 px-1.5 py-1 text-[11px] font-medium md:flex">
+            {[
+              { step: 1, label: '01 Idea' },
+              { step: 2, label: '02 Clarify' },
+              { step: 3, label: '03 Studio' },
+            ].map(({ step, label }) => {
+              const active = currentStep === step;
+              const done = currentStep > step;
+              return (
+                <span
+                  key={step}
+                  className={`rounded-full px-2.5 py-0.5 transition ${
+                    active
+                      ? 'bg-amber-400/15 text-amber-300'
+                      : done
+                        ? 'text-emerald-400'
+                        : 'text-zinc-500'
+                  }`}
+                >
+                  {label}
+                </span>
+              );
+            })}
+          </nav>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 font-mono text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+              title="Configure LLM Engine"
+            >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  health ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+                  health?.active_provider === 'gemini'
+                    ? 'bg-emerald-400'
+                    : 'bg-amber-400'
                 }`}
               />
-              {activeProviderLabel}
-            </span>
+              <span className="hidden lg:inline">{activeEngine}</span>
+              <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-400" />
+            </button>
 
             <button
               type="button"
@@ -157,7 +225,7 @@ export default function HomePage() {
                 refreshSessions();
                 setDrawerOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white"
             >
               <History className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">History</span>
@@ -170,7 +238,7 @@ export default function HomePage() {
                   setSession(null);
                   setError(null);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-700"
+                className="inline-flex items-center gap-1 rounded-lg bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-700"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">New</span>
@@ -180,16 +248,21 @@ export default function HomePage() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-7 sm:px-6 sm:py-9">
         {error && (
-          <div className="mx-auto mb-6 flex max-w-3xl items-center gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+          <div className="mx-auto mb-5 flex max-w-4xl items-center gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
             <span>{error}</span>
           </div>
         )}
 
         {!session && (
-          <IdeaComposer health={health} loading={loading} onSubmit={handleCreate} />
+          <IdeaComposer
+            health={health}
+            loading={loading}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onSubmit={handleCreate}
+          />
         )}
 
         {session && session.status === 'needs_info' && (
@@ -205,6 +278,7 @@ export default function HomePage() {
             session={session}
             loading={loading}
             onRefine={handleRefine}
+            onSaveEdit={handleSaveEdit}
             onReset={() => {
               setSession(null);
               setError(null);
@@ -213,19 +287,20 @@ export default function HomePage() {
         )}
       </main>
 
-      <footer className="border-t border-slate-900 py-4 text-center text-xs text-slate-500">
-        PromptSmith runs locally · Configure{' '}
-        <code className="text-slate-400">GOOGLE_API_KEY</code> or{' '}
-        <code className="text-slate-400">OLLAMA_MODEL</code> in{' '}
-        <code className="text-slate-400">.env</code> for live LLM generation
-      </footer>
-
       <HistoryDrawer
         open={drawerOpen}
         sessions={sessions}
         activeSessionId={session?.session_id}
         onClose={() => setDrawerOpen(false)}
         onSelect={handleSelectSession}
+        onDelete={handleDeleteSession}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        health={health}
+        onClose={() => setSettingsOpen(false)}
+        onSave={handleSaveSettings}
       />
     </div>
   );

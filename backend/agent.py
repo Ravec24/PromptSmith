@@ -27,6 +27,9 @@ from schemas import (
     AnswerItem,
     DIMENSION_LABELS,
     HistoryEntry,
+    PromptVersion,
+    QualityBreakdown,
+    QualityCheck,
     QuestionItem,
     REQUIREMENT_DIMENSIONS,
     SessionResponse,
@@ -43,6 +46,7 @@ class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
     idea: str
     target_model: str
+    style: str
     provider: str
     model: str
     round: int
@@ -53,234 +57,98 @@ class AgentState(TypedDict):
     questions: list[dict[str, Any]]
     ready: bool
     final_prompt: str | None
+    system_prompt: str
+    user_template: str
     sections: dict[str, str]
     rationale: str | None
     version: int
+    versions: list[dict[str, Any]]
     history: list[dict[str, Any]]
 
 
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
 # ---------------------------------------------------------------------------
-# Heuristic Demo Mode helpers (works cleanly with zero API keys configured)
+# Smart local analysis, prompt engineering & scoring engine
 # ---------------------------------------------------------------------------
 
-_DOMAIN_TEMPLATES: dict[str, dict[str, list[dict[str, Any]]]] = {
-    "code": {
-        "audience": [
-            {
-                "question": "What is the developer experience level and tech stack for this task?",
-                "placeholder": "e.g., Intermediate Python developer using FastAPI & PostgreSQL",
-                "options": [
-                    "Beginner — explain concepts step-by-step",
-                    "Intermediate developer — practical code + brief notes",
-                    "Senior engineer — concise, production-ready patterns",
-                ],
-            }
-        ],
-        "context": [
-            {
-                "question": "What existing code, inputs, or environment constraints will you provide?",
-                "placeholder": "e.g., Existing repo snippet, Python 3.12, REST API endpoints",
-                "options": [
-                    "Starting from scratch (no existing codebase)",
-                    "Pasting existing code to refactor or extend",
-                    "Working inside an existing web app / API",
-                ],
-            }
-        ],
-        "output_format": [
-            {
-                "question": "How should the output be structured?",
-                "placeholder": "e.g., File-by-file code blocks, commands, and unit tests",
-                "options": [
-                    "Complete working code + usage example",
-                    "Architecture plan first, then code snippets",
-                    "Code + automated tests + edge-case notes",
-                ],
-            }
-        ],
-        "constraints": [
-            {
-                "question": "Are there strict rules, libraries to avoid, or performance/security limits?",
-                "placeholder": "e.g., No external dependencies, handle errors gracefully",
-                "options": [
-                    "Minimal dependencies & clean error handling",
-                    "Production-grade security & input validation",
-                    "Optimize for simplicity and readability",
-                ],
-            }
-        ],
-        "tone": [
-            {
-                "question": "What tone and level of explanation do you want?",
-                "placeholder": "e.g., Direct and technical, no fluff",
-                "options": [
-                    "Concise & direct (code-first)",
-                    "Technical mentor (explain trade-offs)",
-                    "Detailed walkthrough with examples",
-                ],
-            }
-        ],
-    },
-    "writing": {
-        "audience": [
-            {
-                "question": "Who is the target reader for this piece?",
-                "placeholder": "e.g., Startup founders, hiring managers, curious beginners",
-                "options": [
-                    "General audience (accessible & clear)",
-                    "Technical / industry peers",
-                    "Executives / decision-makers",
-                ],
-            }
-        ],
-        "context": [
-            {
-                "question": "What key points, facts, or background material must be included?",
-                "placeholder": "e.g., Product launch highlights, metrics, key story beats",
-                "options": [
-                    "I will paste rough bullet notes",
-                    "Generate ideas from scratch",
-                    "Rewrite/polish an existing draft",
-                ],
-            }
-        ],
-        "output_format": [
-            {
-                "question": "What format and length should the final output have?",
-                "placeholder": "e.g., 500-word blog post with headings and CTA",
-                "options": [
-                    "Short & punchy (150-300 words)",
-                    "Structured article with headings (600-900 words)",
-                    "Bullet points / social media thread",
-                ],
-            }
-        ],
-        "constraints": [
-            {
-                "question": "Any words to avoid, factual boundaries, or specific rules?",
-                "placeholder": "e.g., Avoid jargon, no hype, cite assumptions",
-                "options": [
-                    "Avoid clichés and filler phrases",
-                    "Keep claims factual — no invented stats",
-                    "No strict limits — optimize for clarity",
-                ],
-            }
-        ],
-        "tone": [
-            {
-                "question": "What voice or tone fits best?",
-                "placeholder": "e.g., Warm, authoritative, witty, formal",
-                "options": [
-                    "Professional & clear",
-                    "Conversational & engaging",
-                    "Authoritative & analytical",
-                ],
-            }
-        ],
-    },
-    "general": {
-        "audience": [
-            {
-                "question": "Who is the intended audience (and what role should the AI play)?",
-                "placeholder": "e.g., Act as a senior product strategist advising a solo founder",
-                "options": [
-                    "Expert advisor helping me personally",
-                    "Beginners learning this topic for the first time",
-                    "Stakeholders / clients / team members",
-                ],
-            }
-        ],
-        "context": [
-            {
-                "question": "What background details, data, or inputs will you pass alongside the prompt?",
-                "placeholder": "e.g., Project goals, budget, timeline, or sample input",
-                "options": [
-                    "Short description only (no extra files)",
-                    "Notes / data pasted in the message",
-                    "Follow-up conversation iterating over drafts",
-                ],
-            }
-        ],
-        "output_format": [
-            {
-                "question": "What format should the AI respond in?",
-                "placeholder": "e.g., Markdown table, step-by-step checklist, JSON",
-                "options": [
-                    "Step-by-step actionable plan",
-                    "Structured Markdown with headings & bullets",
-                    "Strict JSON / table format",
-                ],
-            }
-        ],
-        "constraints": [
-            {
-                "question": "Are there constraints, edge cases, or things the AI must NOT do?",
-                "placeholder": "e.g., Keep under 10 items, flag uncertainty clearly",
-                "options": [
-                    "Flag assumptions instead of guessing",
-                    "Keep it concise and prioritized",
-                    "Include concrete examples & edge cases",
-                ],
-            }
-        ],
-        "tone": [
-            {
-                "question": "What tone and style do you prefer in the response?",
-                "placeholder": "e.g., Direct, encouraging, analytical, formal",
-                "options": [
-                    "Direct & practical",
-                    "Friendly & supportive",
-                    "Formal & executive-ready",
-                ],
-            }
-        ],
-    },
-}
+_TECH_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("fastapi", "FastAPI"),
+    ("next.js", "Next.js"),
+    ("nextjs", "Next.js"),
+    ("react", "React"),
+    ("python", "Python"),
+    ("typescript", "TypeScript"),
+    ("javascript", "JavaScript"),
+    ("node.js", "Node.js"),
+    ("postgres", "PostgreSQL"),
+    ("sqlite", "SQLite"),
+    ("langgraph", "LangGraph"),
+    ("langchain", "LangChain"),
+    ("docker", "Docker"),
+    ("tailwind", "Tailwind CSS"),
+    ("graphql", "GraphQL"),
+    ("rest api", "REST API"),
+    ("sql", "SQL"),
+)
+
+
+def _extract_topic(idea: str, *, max_len: int = 58) -> str:
+    """Extract a clean short topic phrase from the user's idea for tailored questions."""
+    cleaned = idea.strip().rstrip(".!?")
+    cleaned = re.sub(
+        r"^(?:i want (?:to |a |an )?|help me (?:to )?|please |can you |create (?:a |an )?(?:prompt (?:for|to|that) )?|build (?:a |an )?|write (?:a |an )?|design (?:a |an )?|generate (?:a |an )?|make (?:a |an )?)",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip()
+    if len(cleaned) > max_len:
+        truncated = cleaned[:max_len].rsplit(" ", 1)[0].rstrip(",;:")
+        words = truncated.split()
+        stopwords = {"a", "an", "the", "on", "in", "for", "with", "to", "of", "and", "or", "by", "at", "from"}
+        while len(words) > 2 and words[-1].lower() in stopwords:
+            words.pop()
+        cleaned = " ".join(words).rstrip(",;:") + "…"
+    return cleaned or idea.strip()[:max_len]
+
+
+def _extract_tech_stack(text: str) -> list[str]:
+    lower = text.lower()
+    found: list[str] = []
+    for needle, label in _TECH_KEYWORDS:
+        if needle in lower and label not in found:
+            found.append(label)
+    return found
 
 
 def _detect_domain(idea: str) -> str:
     lower = idea.lower()
+    if any(k in lower for k in ("review", "audit", "pr ", "pull request", "critique", "debug", "refactor")):
+        return "review"
+    if any(k in lower for k in ("learn", "tutor", "study", "teach", "explain", "roadmap", "interview prep", "quiz")):
+        return "learning"
+    if any(k in lower for k in ("data", "sql", "analytics", "dashboard", "csv", "metrics", "kpi", "forecast", "report")):
+        return "data"
     if any(
-        kw in lower
-        for kw in (
-            "code",
-            "api",
-            "app",
-            "website",
-            "python",
-            "javascript",
-            "typescript",
-            "react",
-            "sql",
-            "script",
-            "bug",
-            "backend",
-            "frontend",
-            "build",
-            "agent",
-            "bot",
+        k in lower
+        for k in (
+            "code", "api", "app", "website", "python", "javascript", "typescript", "react",
+            "next.js", "nextjs", "script", "backend", "frontend", "build", "agent", "bot", "cli", "database",
         )
     ):
         return "code"
     if any(
-        kw in lower
-        for kw in (
-            "write",
-            "blog",
-            "essay",
-            "email",
-            "post",
-            "story",
-            "article",
-            "newsletter",
-            "copy",
-            "resume",
-            "cover letter",
-            "tweet",
-            "linkedin",
+        k in lower
+        for k in (
+            "write", "blog", "essay", "email", "post", "story", "article", "newsletter",
+            "copy", "resume", "cover letter", "linkedin", "tweet", "script", "pitch",
         )
     ):
         return "writing"
+    if any(k in lower for k in ("product", "strategy", "launch", "pricing", "roadmap", "feature", "marketing", "startup")):
+        return "product"
     return "general"
 
 
@@ -291,32 +159,266 @@ def _compute_coverage_percent(coverage: dict[str, bool]) -> int:
     return round((filled / len(REQUIREMENT_DIMENSIONS)) * 100)
 
 
+def _score_prompt(
+    final_prompt: str,
+    sections: dict[str, str],
+    coverage: dict[str, bool],
+) -> QualityBreakdown:
+    """Compute a transparent 0-100 prompt quality score with actionable checks."""
+    text = final_prompt or ""
+    lower = text.lower()
+    checks = [
+        QualityCheck(
+            id="role",
+            label="Clear Role & Expertise",
+            passed=bool(sections.get("role", "").strip()) or "# role" in lower or "you are " in lower,
+            tip="Define who the model should act as to anchor depth and vocabulary.",
+        ),
+        QualityCheck(
+            id="goal",
+            label="Explicit Objective",
+            passed=bool(coverage.get("goal")) and len(text) >= 120,
+            tip="State the exact outcome and success criteria in one focused section.",
+        ),
+        QualityCheck(
+            id="context",
+            label="Reusable Context / Inputs",
+            passed="{{" in text or bool(sections.get("context", "").strip()) or "input" in lower,
+            tip="Add placeholders like {{user_input}} so the prompt stays reusable.",
+        ),
+        QualityCheck(
+            id="format",
+            label="Defined Output Format",
+            passed=bool(coverage.get("output_format")) or "# output" in lower or "json" in lower,
+            tip="Specify headings, JSON keys, tables, or word limits to curb rambling.",
+        ),
+        QualityCheck(
+            id="constraints",
+            label="Constraints & Guardrails",
+            passed=bool(coverage.get("constraints")) or "do not" in lower or "constraint" in lower or "assumption" in lower,
+            tip="Explicit do/don't rules and edge-case handling cut hallucinations sharply.",
+        ),
+        QualityCheck(
+            id="verification",
+            label="Examples or Self-Check",
+            passed="example" in lower or "verify" in lower or "checklist" in lower or "step-by-step" in lower or "reasoning" in lower,
+            tip="Try clicking 'Add few-shot examples' or 'Add reasoning steps' below.",
+        ),
+    ]
+    passed_count = sum(1 for c in checks if c.passed)
+    # Score blends structural checks (80 pts) + coverage breadth (20 pts).
+    cov_ratio = sum(1 for d in REQUIREMENT_DIMENSIONS if coverage.get(d)) / len(REQUIREMENT_DIMENSIONS)
+    score = min(100, round((passed_count / len(checks)) * 80 + cov_ratio * 20))
+    if score >= 90:
+        grade = "A+"
+    elif score >= 80:
+        grade = "A"
+    elif score >= 68:
+        grade = "B"
+    elif score >= 52:
+        grade = "C"
+    else:
+        grade = "D"
+    return QualityBreakdown(score=score, grade=grade, checks=checks)
+
+
+def _build_tailored_questions(idea: str, domain: str, missing: list[str], round_num: int) -> list[dict[str, Any]]:
+    topic = _extract_topic(idea)
+    tech = _extract_tech_stack(idea)
+    tech_hint = f" (using {', '.join(tech)})" if tech else ""
+
+    bank: dict[str, dict[str, Any]] = {
+        "audience": {
+            "question": f"Who is the primary audience for \"{topic}\"?",
+            "why": "Shapes vocabulary, assumed knowledge, and how detailed the AI's response should be.",
+            "placeholder": f"e.g., Senior engineers, college beginners, or non-technical founders",
+            "options": {
+                "code": [
+                    "Beginner developers — explain reasoning clearly",
+                    "Intermediate builders — practical code + brief notes",
+                    "Senior engineers — concise, production-grade patterns",
+                ],
+                "review": [
+                    "Solo developer wanting blunt, high-signal fixes",
+                    "Engineering team enforcing shared PR standards",
+                    "Junior developer — constructive, educational feedback",
+                ],
+                "writing": [
+                    "Technical peers & industry builders",
+                    "Busy executives / decision-makers",
+                    "General readers (zero jargon, crisp flow)",
+                ],
+                "learning": [
+                    "Complete beginner starting from zero",
+                    "Self-taught learner with basics down",
+                    "Interview candidate targeting deep mastery",
+                ],
+                "data": [
+                    "Executives needing takeaways first",
+                    "Analysts / engineers checking methodology",
+                    "Product team prioritizing next actions",
+                ],
+                "product": [
+                    "Founders deciding scope & trade-offs",
+                    "Cross-functional engineering & design team",
+                    "External stakeholders / investors",
+                ],
+                "general": [
+                    "Personal use — act as an expert collaborator",
+                    "Beginners who need clear guidance",
+                    "Stakeholders / clients expecting polish",
+                ],
+            }.get(domain, ["Personal use — act as an expert collaborator", "Technical peers", "General readers"]),
+        },
+        "context": {
+            "question": f"What inputs or constraints will you feed into this prompt for \"{topic}\"{tech_hint}?",
+            "why": "Tells the prompt what variables or source material to expect instead of guessing.",
+            "placeholder": "e.g., Existing code diff, raw bullet notes, CSV data, or user constraints",
+            "options": {
+                "code": [
+                    "Greenfield — designing & coding from scratch",
+                    "Existing repo snippet pasted alongside the prompt",
+                    "API / schema spec + error logs or requirements",
+                ],
+                "review": [
+                    "Git diff or full pull request changes",
+                    "Single file / function snippet to audit",
+                    "Architecture doc or design proposal",
+                ],
+                "writing": [
+                    "Rough bullet notes or voice-note transcript",
+                    "Existing draft to tighten and rewrite",
+                    "Brief topic only — generate structure & draft",
+                ],
+                "data": [
+                    "Pasted CSV / table / raw metrics",
+                    "Database schema + target business question",
+                    "Weekly notes to synthesize into trends",
+                ],
+            }.get(domain, [
+                "Short prompt input only (no attachments)",
+                "Notes, draft, or data pasted in the message",
+                "Multi-turn conversation refining iteratively",
+            ]),
+        },
+        "output_format": {
+            "question": f"What exact output structure do you want back for \"{topic}\"?",
+            "why": "Clear formatting instructions are the #1 lever for consistently usable AI responses.",
+            "placeholder": "e.g., Prioritized table with Severity / Fix, JSON schema, or Markdown sections",
+            "options": {
+                "code": [
+                    "Architecture summary + file-by-file code + tests",
+                    "Runnable code block first, then brief trade-offs",
+                    "Step-by-step build plan + exact terminal commands",
+                ],
+                "review": [
+                    "Severity-ranked table (Critical / Warning / Nit) + patched code",
+                    "Short executive verdict + inline fix suggestions",
+                    "Checklist grouped by Security, Bugs, Performance, Readability",
+                ],
+                "writing": [
+                    "Structured article with H2 headings & strong hook",
+                    "Crisp 200-word summary + 3 punchy variants",
+                    "Bullet thread / email ready to send verbatim",
+                ],
+                "data": [
+                    "TL;DR findings + Markdown table + recommended actions",
+                    "Strict JSON payload ready for downstream parsing",
+                    "SQL / analysis code + plain-English interpretation",
+                ],
+            }.get(domain, [
+                "Actionable step-by-step plan with milestones",
+                "Structured Markdown (Summary + Sections + Next Steps)",
+                "Strict JSON object with defined keys",
+            ]),
+        },
+        "constraints": {
+            "question": f"What rules, guardrails, or failure modes must the AI avoid on \"{topic}\"?",
+            "why": "Explicit boundaries prevent filler, hallucinations, and over-engineered answers.",
+            "placeholder": "e.g., Never invent metrics, keep under 400 words, avoid extra dependencies",
+            "options": [
+                "Flag assumptions explicitly — never invent facts or APIs",
+                "Zero fluff, prioritize highest-impact points only",
+                "Include edge cases, error handling, and trade-offs",
+            ],
+        },
+        "tone": {
+            "question": f"What voice and pacing should the response use?",
+            "why": "Aligns the output so you can use it directly with minimal editing.",
+            "placeholder": "e.g., Direct & pragmatic, warm mentor, sharp executive memo",
+            "options": [
+                "Direct, pragmatic & high-signal (no filler)",
+                "Thoughtful mentor — explain the why briefly",
+                "Crisp, polished & executive-ready",
+            ],
+        },
+    }
+
+    batch = missing[:2]
+    questions: list[dict[str, Any]] = []
+    for idx, dim in enumerate(batch, start=1):
+        spec = bank[dim]
+        questions.append(
+            {
+                "id": f"r{round_num}_{dim}_{idx}",
+                "dimension": dim,
+                "question": spec["question"],
+                "why": spec["why"],
+                "placeholder": spec["placeholder"],
+                "options": spec["options"],
+            }
+        )
+    return questions
+
+
 def _demo_analyze(state: AgentState) -> dict[str, Any]:
-    """Deterministic requirement analyzer for Demo Mode."""
     idea = state["idea"].strip()
+    lower_idea = idea.lower()
     requirements = dict(state.get("requirements") or {})
     coverage = {dim: bool(requirements.get(dim, "").strip()) for dim in REQUIREMENT_DIMENSIONS}
 
-    # Capture goal from the initial idea.
     if not requirements.get("goal"):
         requirements["goal"] = idea
         coverage["goal"] = True
 
-    # Light keyword extraction from the idea so users who write rich ideas skip redundant Qs.
-    lower_idea = idea.lower()
-    if not coverage["audience"] and any(w in lower_idea for w in ("for beginners", "for developers", "for kids", "for founders", "for executives")):
-        match = re.search(r"for\s+([a-z\s]+?)(?:[.,;]|$)", lower_idea)
-        if match:
-            requirements["audience"] = match.group(1).strip().capitalize()
+    # Extract rich hints directly from the initial idea so we don't ask redundant questions.
+    tech = _extract_tech_stack(idea)
+    if tech and not coverage["context"]:
+        requirements["context"] = f"Stack / domain context mentioned: {', '.join(tech)}"
+        coverage["context"] = True
+
+    if not coverage["audience"]:
+        m = re.search(
+            r"\bfor\s+(beginners?|developers?|engineers?|students?|founders?|executives?|kids?|teams?|managers?|product managers?|analysts?)\b",
+            lower_idea,
+        )
+        if m:
+            requirements["audience"] = m.group(1).strip().capitalize()
             coverage["audience"] = True
-    if not coverage["output_format"] and any(w in lower_idea for w in ("json", "table", "checklist", "markdown", "step-by-step", "bullet")):
-        for fmt in ("json", "table", "checklist", "markdown", "step-by-step", "bullet"):
-            if fmt in lower_idea:
-                requirements["output_format"] = f"Structured {fmt} format"
+
+    if not coverage["output_format"]:
+        for token, desc in (
+            ("json", "Strict JSON schema output"),
+            ("checklist", "Prioritized Markdown checklist"),
+            ("table", "Structured Markdown table"),
+            ("step-by-step", "Numbered step-by-step walkthrough"),
+            ("thread", "Concise social thread format"),
+            ("report", "Structured executive report with summary and action items"),
+            ("bullet", "Scannable bullet points"),
+            ("email", "Ready-to-send email (Subject + Body + CTA)"),
+        ):
+            if token in lower_idea:
+                requirements["output_format"] = desc
                 coverage["output_format"] = True
                 break
-    if not coverage["tone"] and any(w in lower_idea for w in ("formal", "casual", "concise", "friendly", "technical", "professional")):
-        for tone in ("formal", "casual", "concise", "friendly", "technical", "professional"):
+
+    if not coverage["constraints"]:
+        if any(w in lower_idea for w in ("no fluff", "concise", "brief", "short", "under ", "security", "edge case", "no hallucinat")):
+            requirements["constraints"] = "Stay strictly focused, highlight edge cases and assumptions, and avoid filler."
+            coverage["constraints"] = True
+
+    if not coverage["tone"]:
+        for tone in ("formal", "casual", "concise", "friendly", "technical", "professional", "witty", "direct", "executive"):
             if tone in lower_idea:
                 requirements["tone"] = tone.capitalize()
                 coverage["tone"] = True
@@ -328,126 +430,264 @@ def _demo_analyze(state: AgentState) -> dict[str, Any]:
         or not missing
         or state["round"] >= state["max_rounds"]
     )
-
     if should_generate:
-        return {
-            "requirements": requirements,
-            "coverage": coverage,
-            "questions": [],
-            "ready": True,
-        }
+        return {"requirements": requirements, "coverage": coverage, "questions": [], "ready": True}
 
     domain = _detect_domain(idea)
-    templates = _DOMAIN_TEMPLATES[domain]
-    # Ask up to 2 focused questions per round so the loop feels lightweight and iterative.
-    batch_dims = missing[:2]
-    questions: list[dict[str, Any]] = []
-    for idx, dim in enumerate(batch_dims, start=1):
-        spec = templates[dim][0]
-        questions.append(
-            {
-                "id": f"r{state['round']}_{dim}_{idx}",
-                "dimension": dim,
-                "question": spec["question"],
-                "placeholder": spec["placeholder"],
-                "options": spec["options"],
-            }
-        )
-
     return {
         "requirements": requirements,
         "coverage": coverage,
-        "questions": questions,
+        "questions": _build_tailored_questions(idea, domain, missing, state["round"]),
         "ready": False,
     }
 
 
-def _demo_generate_prompt(state: AgentState) -> dict[str, Any]:
-    """Assemble a clean, structured, reusable prompt from collected requirements."""
-    req = state["requirements"]
-    domain = _detect_domain(state["idea"])
-    target_model = state.get("target_model") or "General (Any LLM)"
+def _assemble_prompt_package(
+    *,
+    idea: str,
+    target_model: str,
+    style: str,
+    requirements: dict[str, str],
+    coverage: dict[str, bool],
+    sections_override: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    domain = _detect_domain(idea)
+    topic = _extract_topic(idea)
+    tech = _extract_tech_stack(f"{idea} {requirements.get('context', '')}")
 
     role_map = {
-        "code": "You are a senior software architect and engineer focused on clean, maintainable, production-ready solutions.",
-        "writing": "You are an experienced editor and writer known for clear, compelling, audience-tailored communication.",
-        "general": "You are an expert strategist and assistant skilled at turning ambiguous requests into actionable results.",
+        "code": f"You are a principal software architect and engineer specializing in {', '.join(tech) if tech else 'production software systems'}.",
+        "review": f"You are a staff code reviewer focused on security vulnerabilities, correctness bugs, maintainability, and high-signal feedback.",
+        "writing": "You are a senior editor and strategist known for crisp, compelling, audience-matched prose with zero filler.",
+        "learning": "You are a world-class technical mentor who builds intuition first, uses concrete analogies, and checks understanding.",
+        "data": "You are a principal data analyst skilled at translating raw metrics into crisp findings, caveats, and decisions.",
+        "product": "You are a veteran product strategist who separates high-leverage bets from noise and clarifies trade-offs.",
+        "general": "You are an expert specialist and thought partner who turns ambiguous ideas into clear, actionable work.",
     }
-    audience_text = req.get("audience") or "a general reader looking for clear, practical guidance"
-    context_text = req.get("context") or "Use the user's message below as the primary input; ask briefly only if a critical detail is missing."
-    format_text = req.get("output_format") or "Clear Markdown with a brief summary, structured sections, and concrete next steps."
-    constraints_text = req.get("constraints") or "Stay accurate, state any assumptions explicitly, avoid fluff, and flag trade-offs or edge cases."
-    tone_text = req.get("tone") or "Clear, direct, and practical."
-    goal_text = req.get("goal") or state["idea"]
 
-    role_section = f"{role_map[domain]} Tailor your response for: {audience_text}."
-    task_section = goal_text
-    context_section = f"{context_text}\n\nTarget model: {target_model}."
-    format_section = format_text
+    audience_text = requirements.get("audience") or "a capable reader who wants clear, actionable depth"
+    context_text = requirements.get("context") or f"Primary topic: {topic}. Treat the user message below as the source of truth."
+    format_text = requirements.get("output_format") or "Structured Markdown with a 2-sentence summary, clear sections, and concrete next steps."
+    constraints_text = requirements.get("constraints") or "Never invent facts, APIs, or metrics. Flag assumptions explicitly and surface real edge cases."
+    tone_text = requirements.get("tone") or "Direct, sharp, and practical — no generic preamble."
+    goal_text = requirements.get("goal") or idea
+
+    role_section = f"{role_map[domain]} Tailor every choice for: {audience_text}."
+    if style == "json":
+        format_section = (
+            "Return ONLY a single valid JSON object (no markdown fences or commentary):\n"
+            "{\n"
+            '  "summary": "1-2 sentence executive takeaway",\n'
+            '  "result": "Primary deliverable matching the request",\n'
+            '  "assumptions": ["Explicit assumptions made"],\n'
+            '  "next_steps": ["Concrete prioritized actions"]\n'
+            "}"
+        )
+    else:
+        format_section = format_text
+
+    if style == "cot":
+        instructions_section = (
+            "1. Parse the user input and list any hidden assumptions or missing details.\n"
+            "2. Plan the approach internally, weighing key trade-offs before committing.\n"
+            "3. Produce the complete deliverable matching the Output Format.\n"
+            "4. Run a quick self-check against every rule in Constraints & Guardrails and fix gaps before responding."
+        )
+    elif style == "concise":
+        instructions_section = (
+            "1. Deliver the answer immediately with zero filler or meta-commentary.\n"
+            "2. Prioritize the top 3-5 highest-impact points.\n"
+            "3. Flag only critical risks or assumptions."
+        )
+    else:
+        instructions_section = (
+            f"1. Analyze the input carefully in the context of: {idea.strip().rstrip('.')}.\n"
+            "2. Structure the response strictly according to Output Format.\n"
+            "3. Call out edge cases, trade-offs, or assumptions inline rather than glossing over them.\n"
+            "4. Close with concrete, immediately usable next steps."
+        )
+
     constraints_section = (
         f"- {constraints_text}\n"
-        "- Clearly distinguish facts from assumptions.\n"
-        "- Keep every section directly relevant to the goal."
-    )
-    tone_section = tone_text
-
-    final_prompt = "\n\n".join(
-        [
-            f"# Role\n{role_section}",
-            f"# Goal\n{task_section}",
-            f"# Context & Inputs\n{context_section}",
-            f"# Output Format\n{format_section}",
-            f"# Constraints & Rules\n{constraints_section}",
-            f"# Tone & Style\n{tone_section}",
-            "# User Input\n{{paste your specific input or details here}}",
-        ]
+        "- Do not fabricate facts, citations, versions, or statistics.\n"
+        "- If a crucial input is missing, state your assumption in one line and proceed."
     )
 
     sections = {
         "role": role_section,
-        "task": task_section,
-        "context": context_section,
+        "task": goal_text,
+        "context": f"{context_text}\nTarget model: {target_model} · Style: {style}.",
+        "instructions": instructions_section,
         "format": format_section,
         "constraints": constraints_section,
-        "tone": tone_section,
+        "tone": tone_text,
     }
-    filled_count = sum(1 for d in REQUIREMENT_DIMENSIONS if state["coverage"].get(d))
-    rationale = (
-        f"Built from {filled_count}/{len(REQUIREMENT_DIMENSIONS)} captured requirement dimensions "
-        f"with clear role framing, structured output rules, and an explicit {{User Input}} placeholder "
-        f"for easy reuse across {target_model}."
+    if sections_override:
+        sections.update({k: v for k, v in sections_override.items() if v is not None})
+
+    system_prompt = (
+        f"# Role\n{sections['role']}\n\n"
+        f"# Objective\n{sections['task']}\n\n"
+        f"# Instructions\n{sections['instructions']}\n\n"
+        f"# Constraints & Guardrails\n{sections['constraints']}\n\n"
+        f"# Output Format\n{sections['format']}\n\n"
+        f"# Tone & Style\n{sections['tone']}"
     )
+    user_template = (
+        f"# Context\n{sections['context']}\n\n"
+        "# Input\n{{paste your specific input, code, notes, or data here}}"
+    )
+    if sections.get("examples"):
+        system_prompt += f"\n\n# Examples\n{sections['examples']}"
+
+    if style == "concise":
+        final_prompt = (
+            f"{sections['role']}\n\n"
+            f"Task: {sections['task']}\n"
+            f"Context: {sections['context']}\n"
+            f"Format: {sections['format']}\n"
+            f"Rules: {sections['constraints'].replace(chr(10), ' ')}\n"
+            f"Tone: {sections['tone']}\n\n"
+            "Input:\n{{paste your input here}}"
+        )
+    else:
+        final_prompt = f"{system_prompt}\n\n{user_template}"
+
+    quality = _score_prompt(final_prompt, sections, coverage)
     return {
         "final_prompt": final_prompt,
+        "system_prompt": system_prompt,
+        "user_template": user_template,
         "sections": sections,
+        "quality": quality,
+    }
+
+
+def _demo_generate_prompt(state: AgentState) -> dict[str, Any]:
+    style = state.get("style") or "structured"
+    pkg = _assemble_prompt_package(
+        idea=state["idea"],
+        target_model=state.get("target_model") or "General (Any LLM)",
+        style=style,
+        requirements=state["requirements"],
+        coverage=state["coverage"],
+    )
+    filled = sum(1 for d in REQUIREMENT_DIMENSIONS if state["coverage"].get(d))
+    rationale = (
+        f"Engineered using the {style.upper()} preset from {filled}/{len(REQUIREMENT_DIMENSIONS)} "
+        f"requirement dimensions, tailored for {state.get('target_model') or 'any LLM'}."
+    )
+    next_version = max(1, state.get("version", 0) + 1)
+    return {
+        **pkg,
         "rationale": rationale,
-        "version": max(1, state.get("version", 0) + 1),
+        "version": next_version,
     }
 
 
 def _demo_refine_prompt(state: AgentState, instruction: str) -> dict[str, Any]:
-    """Deterministically apply a refinement instruction in Demo Mode."""
-    existing = state.get("final_prompt") or ""
-    updated = (
-        f"{existing.rstrip()}\n\n"
-        f"# Additional Refinement (v{state.get('version', 1) + 1})\n"
-        f"- {instruction.strip()}"
-    )
+    """Intelligently revise the targeted section(s) of the prompt."""
+    lower = instruction.lower()
     sections = dict(state.get("sections") or {})
-    existing_constraints = sections.get("constraints", "")
-    sections["constraints"] = (
-        f"{existing_constraints}\n- Refinement: {instruction.strip()}".strip()
+    style = state.get("style") or "structured"
+    changes: list[str] = []
+
+    if any(w in lower for w in ("json", "schema", "api")):
+        style = "json"
+        sections["format"] = (
+            "Return ONLY a valid JSON object (no markdown fences or prose):\n"
+            "{\n"
+            '  "summary": "Brief takeaway",\n'
+            '  "items": [{"title": "...", "priority": "high|medium|low", "details": "..."}],\n'
+            '  "assumptions": ["..."],\n'
+            '  "next_steps": ["..."]\n'
+            "}"
+        )
+        changes.append("switched Output Format to strict JSON schema")
+
+    if any(w in lower for w in ("example", "few-shot", "few shot", "sample")):
+        topic = _extract_topic(state["idea"])
+        sections["examples"] = (
+            "## Example 1\n"
+            f"**Input:** Short sample input for {topic}\n"
+            "**Output:** Well-structured, concise result following every rule in Output Format & Constraints.\n\n"
+            "## Example 2 (Edge Case)\n"
+            "**Input:** Ambiguous or incomplete input missing one detail\n"
+            "**Output:** Explicitly flags the missing assumption in one line, then delivers the best grounded answer."
+        )
+        changes.append("added concrete few-shot Examples section")
+
+    if any(w in lower for w in ("short", "concise", "tight", "40%", "brief", "smaller")):
+        style = "concise"
+        sections["constraints"] = (
+            f"{sections.get('constraints', '').strip()}\n"
+            "- Keep the entire response under 250 words; drop filler and repetition."
+        ).strip()
+        changes.append("tightened style to concise with a strict brevity rule")
+
+    if any(w in lower for w in ("step-by-step", "reasoning", "chain of thought", "cot", "think")):
+        style = "cot"
+        sections["instructions"] = (
+            "1. Identify the core goal, constraints, and any hidden edge cases.\n"
+            "2. Reason step-by-step through the options and justify the chosen approach.\n"
+            "3. Deliver the final response matching Output Format.\n"
+            "4. Verify every claim against Constraints & Guardrails before outputting."
+        )
+        changes.append("added explicit step-by-step reasoning protocol")
+
+    if any(w in lower for w in ("strict", "guardrail", "edge case", "hallucinat", "verify", "checklist")):
+        sections["constraints"] = (
+            f"{sections.get('constraints', '').strip()}\n"
+            "- Reject unsupported assumptions; mark uncertainties as [UNVERIFIED].\n"
+            "- Explicitly address at least 2 realistic edge cases or failure modes.\n"
+            "- End with a brief Verification Checklist confirming every requirement is met."
+        ).strip()
+        changes.append("strengthened Constraints with anti-hallucination & verification rules")
+
+    if any(w in lower for w in ("bullet", "table", "markdown")):
+        if "table" in lower:
+            sections["format"] = "Present primary findings in a crisp Markdown table (Item | Impact | Action), followed by a 2-bullet summary."
+            changes.append("updated Output Format to Markdown table")
+        else:
+            sections["format"] = "Use scannable bullet points grouped under short headings, bolding the key takeaway on each line."
+            changes.append("updated Output Format to scannable bullet points")
+
+    for tone_kw, tone_label in (
+        ("formal", "Formal, authoritative, and polished."),
+        ("executive", "Executive-ready: lead with the verdict, stay concise and decision-oriented."),
+        ("casual", "Conversational, clear, and approachable."),
+        ("friendly", "Warm, supportive, and easy to follow."),
+        ("technical", "Precise, engineering-first, zero fluff."),
+    ):
+        if tone_kw in lower:
+            sections["tone"] = tone_label
+            changes.append(f"updated Tone & Style ({tone_kw})")
+            break
+
+    if not changes:
+        sections["constraints"] = (
+            f"{sections.get('constraints', '').strip()}\n- {instruction.strip()}"
+        ).strip()
+        changes.append(f"incorporated \"{instruction.strip()}\" into Constraints & Guardrails")
+
+    pkg = _assemble_prompt_package(
+        idea=state["idea"],
+        target_model=state.get("target_model") or "General (Any LLM)",
+        style=style,
+        requirements=state.get("requirements", {}),
+        coverage=state.get("coverage", {}),
+        sections_override=sections,
     )
     return {
-        "final_prompt": updated,
-        "sections": sections,
-        "rationale": f"Applied refinement: \"{instruction.strip()}\".",
+        **pkg,
+        "style": style,
+        "rationale": f"Refined v{state.get('version', 1) + 1}: {', '.join(changes)}.",
         "version": state.get("version", 1) + 1,
     }
 
 
 # ---------------------------------------------------------------------------
-# Live LLM node helpers (Gemini / Ollama) with safe fallback to Demo Mode
+# Live LLM node helpers (Gemini / Ollama) with safe fallback to smart engine
 # ---------------------------------------------------------------------------
 
 def _llm_analyze(state: AgentState) -> dict[str, Any]:
@@ -465,13 +705,14 @@ def _llm_analyze(state: AgentState) -> dict[str, Any]:
         '"output_format": "...", "constraints": "...", "tone": "..."}, '
         '"ready": true_or_false, '
         '"questions": [{"id": "q1", "dimension": "audience", "question": "...", '
-        '"placeholder": "...", "options": ["...", "...", "..."]}]}\n'
-        "Ask at most 3 concise, high-leverage clarifying questions if important details are missing. "
-        "Set ready=true once the core prompt can be crafted confidently."
+        '"why": "brief reason this matters", "placeholder": "...", "options": ["...", "...", "..."]}]}\n'
+        "Make every question sharply tailored to the user's specific idea. Ask at most 3 high-leverage "
+        "questions. Set ready=true once the core prompt can be crafted confidently."
     )
     payload = {
         "idea": state["idea"],
         "target_model": state["target_model"],
+        "style": state.get("style", "structured"),
         "round": state["round"],
         "max_rounds": state["max_rounds"],
         "force_generate": state.get("force_generate", False),
@@ -505,14 +746,14 @@ def _llm_analyze(state: AgentState) -> dict[str, Any]:
             dim = str(q.get("dimension") or "context")
             if dim not in DIMENSION_LABELS:
                 dim = "context"
-            options = [str(o) for o in q.get("options", []) if o][:4]
             questions.append(
                 {
                     "id": str(q.get("id") or f"r{state['round']}_{dim}_{idx}"),
                     "dimension": dim,
                     "question": str(q["question"]).strip(),
+                    "why": str(q.get("why") or ""),
                     "placeholder": str(q.get("placeholder") or "Type your answer..."),
-                    "options": options,
+                    "options": [str(o) for o in q.get("options", []) if o][:4],
                 }
             )
 
@@ -539,15 +780,17 @@ def _llm_generate_prompt(state: AgentState) -> dict[str, Any]:
         return _demo_generate_prompt(state)
 
     system_prompt = (
-        "You are PromptSmith, a master prompt engineer. Turn the locked requirements spec into "
-        "a crisp, copy-paste-ready prompt optimized for the target model.\n"
+        "You are PromptSmith, a master prompt engineer. Turn the locked requirements spec into a "
+        "crisp, copy-paste-ready prompt optimized for the target model and style preset.\n"
         "Respond ONLY with valid JSON matching:\n"
-        '{"final_prompt": "...", "sections": {"role": "...", "task": "...", "context": "...", '
+        '{"final_prompt": "...", "system_prompt": "...", "user_template": "...", '
+        '"sections": {"role": "...", "task": "...", "context": "...", "instructions": "...", '
         '"format": "...", "constraints": "...", "tone": "..."}, "rationale": "..."}'
     )
     payload = {
         "idea": state["idea"],
         "target_model": state["target_model"],
+        "style": state.get("style", "structured"),
         "requirements": state["requirements"],
         "history": state.get("history", []),
     }
@@ -559,11 +802,19 @@ def _llm_generate_prompt(state: AgentState) -> dict[str, Any]:
         parsed = extract_json_object(content)
         if not parsed or not parsed.get("final_prompt"):
             return _demo_generate_prompt(state)
-        sections = parsed.get("sections") if isinstance(parsed.get("sections"), dict) else {}
+        final_prompt = str(parsed["final_prompt"]).strip()
+        sections = {
+            str(k): str(v)
+            for k, v in (parsed.get("sections") if isinstance(parsed.get("sections"), dict) else {}).items()
+        }
+        quality = _score_prompt(final_prompt, sections, state["coverage"])
         return {
-            "final_prompt": str(parsed["final_prompt"]).strip(),
-            "sections": {str(k): str(v) for k, v in sections.items()},
+            "final_prompt": final_prompt,
+            "system_prompt": str(parsed.get("system_prompt") or final_prompt).strip(),
+            "user_template": str(parsed.get("user_template") or "{{paste your input here}}").strip(),
+            "sections": sections,
             "rationale": str(parsed.get("rationale") or "Generated from your gathered requirements."),
+            "quality": quality,
             "version": max(1, state.get("version", 0) + 1),
         }
     except Exception:
@@ -578,14 +829,16 @@ def _llm_refine_prompt(state: AgentState, instruction: str) -> dict[str, Any]:
 
     system_prompt = (
         "You are PromptSmith. Revise the existing prompt according to the user's instruction while "
-        "preserving its structure and strengths. Respond ONLY with valid JSON matching:\n"
-        '{"final_prompt": "...", "sections": {"role": "...", "task": "...", "context": "...", '
+        "preserving structure and quality. Respond ONLY with valid JSON matching:\n"
+        '{"final_prompt": "...", "system_prompt": "...", "user_template": "...", '
+        '"sections": {"role": "...", "task": "...", "context": "...", "instructions": "...", '
         '"format": "...", "constraints": "...", "tone": "..."}, "rationale": "..."}'
     )
     payload = {
         "current_prompt": state.get("final_prompt"),
         "requirements": state.get("requirements"),
         "instruction": instruction,
+        "style": state.get("style", "structured"),
     }
     try:
         response = chat_model.invoke(
@@ -595,11 +848,19 @@ def _llm_refine_prompt(state: AgentState, instruction: str) -> dict[str, Any]:
         parsed = extract_json_object(content)
         if not parsed or not parsed.get("final_prompt"):
             return _demo_refine_prompt(state, instruction)
-        sections = parsed.get("sections") if isinstance(parsed.get("sections"), dict) else {}
+        final_prompt = str(parsed["final_prompt"]).strip()
+        sections = {
+            str(k): str(v)
+            for k, v in (parsed.get("sections") if isinstance(parsed.get("sections"), dict) else {}).items()
+        }
+        quality = _score_prompt(final_prompt, sections, state.get("coverage", {}))
         return {
-            "final_prompt": str(parsed["final_prompt"]).strip(),
-            "sections": {str(k): str(v) for k, v in sections.items()},
+            "final_prompt": final_prompt,
+            "system_prompt": str(parsed.get("system_prompt") or final_prompt).strip(),
+            "user_template": str(parsed.get("user_template") or "{{paste your input here}}").strip(),
+            "sections": sections,
             "rationale": str(parsed.get("rationale") or f"Applied refinement: {instruction}"),
+            "quality": quality,
             "version": state.get("version", 1) + 1,
         }
     except Exception:
@@ -611,7 +872,6 @@ def _llm_refine_prompt(state: AgentState, instruction: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def info_node(state: AgentState) -> dict[str, Any]:
-    """Analyze the idea & history, track requirement coverage, and emit next questions."""
     result = _llm_analyze(state)
     updates: dict[str, Any] = {
         "requirements": result["requirements"],
@@ -626,14 +886,12 @@ def info_node(state: AgentState) -> dict[str, Any]:
 
 
 def route_after_info(state: AgentState) -> str:
-    """Conditional edge: lock spec & generate prompt when ready, else pause for user answers."""
     if state.get("ready") or state.get("force_generate") or state["round"] >= state["max_rounds"]:
         return "add_tool_message"
     return END
 
 
 def add_tool_message_node(state: AgentState) -> dict[str, Any]:
-    """Lock the finalized structured requirement spec as a ToolMessage before generation."""
     spec_json = json.dumps(state.get("requirements", {}), ensure_ascii=False)
     tool_msg = ToolMessage(
         content=spec_json,
@@ -644,13 +902,29 @@ def add_tool_message_node(state: AgentState) -> dict[str, Any]:
 
 
 def prompt_node(state: AgentState) -> dict[str, Any]:
-    """Generate the polished, structured final prompt from the locked spec."""
     result = _llm_generate_prompt(state)
+    quality: QualityBreakdown = result["quality"]
+    snapshot = PromptVersion(
+        version=result["version"],
+        final_prompt=result["final_prompt"],
+        system_prompt=result["system_prompt"],
+        user_template=result["user_template"],
+        sections=result["sections"],
+        rationale=result["rationale"],
+        instruction="Initial generation",
+        quality_score=quality.score,
+        created_at=_utc_now(),
+    ).model_dump()
+    versions = list(state.get("versions") or [])
+    versions.append(snapshot)
     return {
         "final_prompt": result["final_prompt"],
+        "system_prompt": result["system_prompt"],
+        "user_template": result["user_template"],
         "sections": result["sections"],
         "rationale": result["rationale"],
         "version": result["version"],
+        "versions": versions,
         "ready": True,
         "questions": [],
         "messages": [AIMessage(content=result["final_prompt"])],
@@ -658,7 +932,6 @@ def prompt_node(state: AgentState) -> dict[str, Any]:
 
 
 def build_prompt_graph():
-    """Compile the PromptSmith LangGraph workflow."""
     builder = StateGraph(AgentState)
     builder.add_node("info", info_node)
     builder.add_node("add_tool_message", add_tool_message_node)
@@ -682,10 +955,6 @@ PROMPT_GRAPH = build_prompt_graph()
 # Lightweight SQLite session store
 # ---------------------------------------------------------------------------
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 class SessionStore:
     """Thread-safe SQLite store for PromptSmith session state."""
 
@@ -694,11 +963,9 @@ class SessionStore:
         self._memory = db_path == ":memory:"
         if self._memory:
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
-            self._db_path = None
         else:
             path = Path(db_path) if db_path else _DEFAULT_DB_PATH
             path.parent.mkdir(parents=True, exist_ok=True)
-            self._db_path = path
             self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._init_schema()
 
@@ -739,29 +1006,30 @@ class SessionStore:
             row = self._conn.execute(
                 "SELECT data FROM sessions WHERE session_id = ?", (session_id,)
             ).fetchone()
-        if not row:
-            return None
-        return json.loads(row[0])
+        return json.loads(row[0]) if row else None
 
-    def list_recent(self, limit: int = 20) -> list[dict[str, Any]]:
+    def delete(self, session_id: str) -> bool:
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT data FROM sessions ORDER BY updated_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        return [json.loads(r[0]) for r in rows]
+            cur = self._conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
 
 
 def _serialize_state(session_id: str, state: dict[str, Any], created_at: str, updated_at: str) -> SessionResponse:
     coverage = {dim: bool(state.get("coverage", {}).get(dim)) for dim in REQUIREMENT_DIMENSIONS}
-    status = "complete" if state.get("final_prompt") else "needs_info"
+    final_prompt = state.get("final_prompt")
+    sections = state.get("sections", {})
+    status = "complete" if final_prompt else "needs_info"
+    quality = _score_prompt(final_prompt, sections, coverage) if final_prompt else None
     questions = [QuestionItem(**q) for q in state.get("questions", [])]
     history = [HistoryEntry(**h) for h in state.get("history", [])]
+    versions = [PromptVersion(**v) for v in state.get("versions", [])]
     return SessionResponse(
         session_id=session_id,
         status=status,
         idea=state["idea"],
         target_model=state.get("target_model", "General (Any LLM)"),
+        style=state.get("style", "structured"),
         round=state["round"],
         max_rounds=state["max_rounds"],
         provider=state["provider"],
@@ -770,10 +1038,14 @@ def _serialize_state(session_id: str, state: dict[str, Any], created_at: str, up
         coverage_percent=_compute_coverage_percent(coverage),
         questions=questions,
         requirements=state.get("requirements", {}),
-        final_prompt=state.get("final_prompt"),
-        sections=state.get("sections", {}),
+        final_prompt=final_prompt,
+        system_prompt=state.get("system_prompt", ""),
+        user_template=state.get("user_template", ""),
+        sections=sections,
         rationale=state.get("rationale"),
+        quality=quality,
         version=state.get("version", 0),
+        versions=versions,
         history=history,
         created_at=created_at,
         updated_at=updated_at,
@@ -784,6 +1056,7 @@ def _record_from_state(state: AgentState) -> dict[str, Any]:
     return {
         "idea": state["idea"],
         "target_model": state["target_model"],
+        "style": state.get("style", "structured"),
         "provider": state["provider"],
         "model": state["model"],
         "round": state["round"],
@@ -793,9 +1066,12 @@ def _record_from_state(state: AgentState) -> dict[str, Any]:
         "questions": state["questions"],
         "ready": state["ready"],
         "final_prompt": state.get("final_prompt"),
+        "system_prompt": state.get("system_prompt", ""),
+        "user_template": state.get("user_template", ""),
         "sections": state.get("sections", {}),
         "rationale": state.get("rationale"),
         "version": state.get("version", 0),
+        "versions": state.get("versions", []),
         "history": state.get("history", []),
     }
 
@@ -811,6 +1087,7 @@ class PromptSmithService:
         idea: str,
         target_model: str = "General (Any LLM)",
         provider: str = "auto",
+        style: str = "structured",
     ) -> SessionResponse:
         provider_info = resolve_provider(provider)
         session_id = uuid.uuid4().hex[:12]
@@ -819,6 +1096,7 @@ class PromptSmithService:
             "messages": [HumanMessage(content=cleaned_idea)],
             "idea": cleaned_idea,
             "target_model": target_model.strip() or "General (Any LLM)",
+            "style": style,
             "provider": provider_info.provider,
             "model": provider_info.model,
             "round": 1,
@@ -829,9 +1107,12 @@ class PromptSmithService:
             "questions": [],
             "ready": False,
             "final_prompt": None,
+            "system_prompt": "",
+            "user_template": "",
             "sections": {},
             "rationale": None,
             "version": 0,
+            "versions": [],
             "history": [{"role": "user", "content": cleaned_idea, "round": 1}],
         }
         result = PROMPT_GRAPH.invoke(initial_state)
@@ -853,7 +1134,10 @@ class PromptSmithService:
             return None
         return _serialize_state(session_id, record, record["created_at"], record["updated_at"])
 
-    def list_sessions(self, limit: int = 20) -> list[SessionSummary]:
+    def delete_session(self, session_id: str) -> bool:
+        return self.store.delete(session_id)
+
+    def list_sessions(self, limit: int = 25) -> list[SessionSummary]:
         with self.store._lock:
             rows = self.store._conn.execute(
                 "SELECT session_id, data, updated_at FROM sessions ORDER BY updated_at DESC LIMIT ?",
@@ -862,13 +1146,18 @@ class PromptSmithService:
         result: list[SessionSummary] = []
         for sid, data_str, updated_at in rows:
             data = json.loads(data_str)
+            fp = data.get("final_prompt")
+            cov = data.get("coverage", {})
+            score = _score_prompt(fp, data.get("sections", {}), cov).score if fp else 0
             result.append(
                 SessionSummary(
                     session_id=sid,
                     idea=data["idea"],
-                    status="complete" if data.get("final_prompt") else "needs_info",
+                    status="complete" if fp else "needs_info",
+                    style=data.get("style", "structured"),
                     round=data["round"],
                     provider=data["provider"],
+                    quality_score=score,
                     updated_at=updated_at,
                 )
             )
@@ -916,6 +1205,7 @@ class PromptSmithService:
             "messages": [HumanMessage(content="\n".join(answer_lines) or "Generate now.")],
             "idea": record["idea"],
             "target_model": record.get("target_model", "General (Any LLM)"),
+            "style": record.get("style", "structured"),
             "provider": record["provider"],
             "model": record["model"],
             "round": next_round,
@@ -926,9 +1216,12 @@ class PromptSmithService:
             "questions": [],
             "ready": False,
             "final_prompt": record.get("final_prompt"),
+            "system_prompt": record.get("system_prompt", ""),
+            "user_template": record.get("user_template", ""),
             "sections": record.get("sections", {}),
             "rationale": record.get("rationale"),
             "version": record.get("version", 0),
+            "versions": list(record.get("versions") or []),
             "history": history,
         }
         result = PROMPT_GRAPH.invoke(state)
@@ -959,6 +1252,7 @@ class PromptSmithService:
             "messages": [],
             "idea": record["idea"],
             "target_model": record.get("target_model", "General (Any LLM)"),
+            "style": record.get("style", "structured"),
             "provider": record["provider"],
             "model": record["model"],
             "round": record["round"],
@@ -969,24 +1263,77 @@ class PromptSmithService:
             "questions": [],
             "ready": True,
             "final_prompt": record["final_prompt"],
+            "system_prompt": record.get("system_prompt", ""),
+            "user_template": record.get("user_template", ""),
             "sections": record.get("sections", {}),
             "rationale": record.get("rationale"),
             "version": record.get("version", 1),
+            "versions": list(record.get("versions") or []),
             "history": history,
         }
         refined = _llm_refine_prompt(state, cleaned)
+        quality: QualityBreakdown = refined["quality"]
         record["final_prompt"] = refined["final_prompt"]
+        record["system_prompt"] = refined.get("system_prompt", record.get("system_prompt", ""))
+        record["user_template"] = refined.get("user_template", record.get("user_template", ""))
         record["sections"] = refined["sections"]
         record["rationale"] = refined["rationale"]
+        record["style"] = refined.get("style", record.get("style", "structured"))
         record["version"] = refined["version"]
+
+        versions = list(record.get("versions") or [])
+        versions.append(
+            PromptVersion(
+                version=refined["version"],
+                final_prompt=refined["final_prompt"],
+                system_prompt=record["system_prompt"],
+                user_template=record["user_template"],
+                sections=refined["sections"],
+                rationale=refined["rationale"],
+                instruction=cleaned,
+                quality_score=quality.score,
+                created_at=_utc_now(),
+            ).model_dump()
+        )
+        record["versions"] = versions
         history.append(
             {
                 "role": "assistant",
-                "content": f"Refined prompt to v{refined['version']}.",
+                "content": f"Refined prompt to v{refined['version']} ({quality.score}/100).",
                 "round": record["round"],
             }
         )
         record["history"] = history
+        self.store.save(session_id, record)
+        saved = self.store.get(session_id) or record
+        return _serialize_state(session_id, saved, saved["created_at"], saved["updated_at"])
+
+    def update_prompt_text(self, session_id: str, final_prompt: str) -> SessionResponse | None:
+        record = self.store.get(session_id)
+        if not record or not record.get("final_prompt"):
+            return None
+        cleaned = final_prompt.strip()
+        next_version = int(record.get("version", 1)) + 1
+        cov = record.get("coverage", {})
+        quality = _score_prompt(cleaned, record.get("sections", {}), cov)
+        record["final_prompt"] = cleaned
+        record["version"] = next_version
+        record["rationale"] = f"Manual edit saved as v{next_version}."
+        versions = list(record.get("versions") or [])
+        versions.append(
+            PromptVersion(
+                version=next_version,
+                final_prompt=cleaned,
+                system_prompt=record.get("system_prompt", ""),
+                user_template=record.get("user_template", ""),
+                sections=record.get("sections", {}),
+                rationale=record["rationale"],
+                instruction="Manual edit",
+                quality_score=quality.score,
+                created_at=_utc_now(),
+            ).model_dump()
+        )
+        record["versions"] = versions
         self.store.save(session_id, record)
         saved = self.store.get(session_id) or record
         return _serialize_state(session_id, saved, saved["created_at"], saved["updated_at"])
